@@ -277,6 +277,40 @@ fn follow_renames(
     }
 }
 
+/// Stop a commit that adds a key or token: once pushed, a hub keeps it for good.
+fn refuse_secrets<'a>(s: &Store, edited: impl Iterator<Item = &'a str>) -> Result<()> {
+    use crate::{ignore, secrets};
+    let ig = ignore::Ignore::for_tree(&s.root);
+    let mut found: Vec<(&str, Vec<secrets::Finding>)> = Vec::new();
+    for m in edited.filter(|m| !ig.secrets_allowed(m)) {
+        if let Some((bytes, _)) = safefs::read_file_in(&s.root, m) {
+            let f = secrets::scan(&bytes);
+            if !f.is_empty() {
+                found.push((m, f));
+            }
+        }
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    let had: Vec<secrets::Finding> = tenun_lang::docs::render_files(&s.base_repo())
+        .values()
+        .flat_map(|f| secrets::scan(&f.bytes))
+        .collect();
+    for (m, f) in found {
+        if let Some(f) = secrets::not_in(&f, &had).first() {
+            bail!(
+                "nothing committed: {m}:{} looks like it holds a secret ({}). Take it out and read it from the environment. \
+                 If the key is real, replace it too. If it isn't a secret, add `!/{m}` to {}",
+                f.line,
+                f.kind,
+                ignore::LOCAL_IGNORE_FILE
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn commit(s: &mut Store, message: &str) -> Result<(Vec<Arc<Change>>, String)> {
     let p = s.pending()?;
     let mut o = String::new();
@@ -309,6 +343,7 @@ pub fn commit(s: &mut Store, message: &str) -> Result<(Vec<Arc<Change>>, String)
         }
         return Ok((vec![], o));
     }
+    refuse_secrets(s, p.modules.iter().map(|(m, _)| m.as_str()))?;
     let summary: Vec<String> = p
         .modules
         .iter()

@@ -128,6 +128,121 @@ pub const PROTECTED_DEFAULT: &[&str] = &[
     "file:docs/CODEOWNERS",
 ];
 
+/// Files and folders, at any depth, that tell AI coding tools what to do or
+/// make them (or an editor) run commands. Whoever can change one can steer
+/// every agent that opens the repository, so a grant never covers them alone.
+const AGENT_CONTROL: &[&str] = &[
+    ".claude",
+    ".claude-plugin",
+    ".codex",
+    ".cursor",
+    ".gemini",
+    ".kiro",
+    ".windsurf",
+    ".clinerules",
+    ".vscode",
+    ".devcontainer",
+    ".devcontainer.json",
+    ".mcp.json",
+    ".cursorrules",
+    ".windsurfrules",
+    "claude.md",
+    "claude.local.md",
+    "agents.md",
+    "agents.override.md",
+    "gemini.md",
+    "copilot-instructions.md",
+];
+
+/// Does `path` control AI tools (see [`AGENT_CONTROL`])? Names compare as a
+/// case-insensitive disk sees them. A file or link *named* like one of the
+/// folders counts too.
+pub fn controls_agents(path: &str) -> bool {
+    path.split('/')
+        .any(|s| AGENT_CONTROL.contains(&tenun_core::path::folded(s).as_str()))
+        || {
+            let p = path.to_lowercase();
+            p.starts_with(".github/instructions/") || p.starts_with(".github/hooks/")
+        }
+}
+
+/// Look for keys and tokens the commits add, and ask for a person where one
+/// does. Every file version is read and scanned once for the whole range.
+fn mark_secrets(git: &Git, commits: &mut [CommitResult], approved: bool) -> Result<()> {
+    use crate::secrets::{self, Finding};
+    use std::collections::{BTreeSet, HashMap};
+    type Sides = (Vec<(String, String)>, Vec<String>);
+    // `mode:sha` to the blob id; a submodule's entry is a commit, not a file.
+    let blob = |ms: &str| match ms.split_once(':') {
+        Some((m, id)) if m != "160000" => Some(id.to_string()),
+        _ => None,
+    };
+    let mut sides: Vec<Option<Sides>> = Vec::with_capacity(commits.len());
+    let mut ids = BTreeSet::new();
+    for r in commits.iter() {
+        // A root signature stands on its own; a refusal already blocks.
+        if r.signer_kind == "root" || r.status == Status::Refused || r.paths.is_empty() {
+            sides.push(None);
+            continue;
+        }
+        let c = git.commit(&r.sha)?;
+        let mut new: Vec<(String, String)> = git
+            .blobs_changed_at(&c, &r.paths)?
+            .into_iter()
+            .filter_map(|(p, ms)| Some((p, blob(&ms)?)))
+            .collect();
+        new.sort();
+        let old: Vec<String> = git
+            .blobs_before(&c, &r.paths)?
+            .iter()
+            .filter_map(|ms| blob(ms))
+            .collect();
+        ids.extend(new.iter().map(|(_, id)| id.clone()));
+        ids.extend(old.iter().cloned());
+        sides.push(Some((new, old)));
+    }
+    let ids: Vec<String> = ids.into_iter().collect();
+    let mut found: HashMap<String, Vec<Finding>> = HashMap::new();
+    git.each_blob(&ids, secrets::MAX_SCAN, |id, data| {
+        let f = secrets::scan(data);
+        if !f.is_empty() {
+            found.insert(id.to_string(), f);
+        }
+    })?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    for (r, s) in commits.iter_mut().zip(sides) {
+        let Some((new, old)) = s else { continue };
+        let had: Vec<Finding> = old
+            .iter()
+            .filter_map(|id| found.get(id))
+            .flatten()
+            .cloned()
+            .collect();
+        let hit = new.iter().find_map(|(p, id)| {
+            let f = secrets::not_in(found.get(id)?, &had);
+            f.first().map(|f| format!("{} at {p}:{}", f.kind, f.line))
+        });
+        let Some(hit) = hit else { continue };
+        if approved {
+            r.reason = format!(
+                "{}; adds what looks like a secret ({hit}): approved by a reviewer",
+                r.reason
+            );
+        } else {
+            let before = if r.status == Status::NeedsApproval {
+                format!("; {}", r.reason)
+            } else {
+                String::new()
+            };
+            r.status = Status::NeedsApproval;
+            r.reason = format!("adds what looks like a secret ({hit}): remove it and replace the key, or get a human approval of this head{before}");
+        }
+    }
+    Ok(())
+}
+
 /// The base revision of a range spec: `a..b` → a, `a...b` → merge-base, `^a b` → a.
 fn range_base(git: &Git, range: &str) -> Option<String> {
     if let Some((a, b)) = range.split_once("...") {
@@ -381,6 +496,7 @@ pub fn verify(git: &Git, o0: &Opts) -> Result<Report> {
         }
         commits.push(r);
     }
+    mark_secrets(git, &mut commits, o.approved)?;
     // Whole range as one change (findings R2-B1, R3-H1, R3-M1): every path
     // whose CONTENT differs between where the head left the base and the
     // head must end at exactly the version some judged commit in the range
@@ -524,7 +640,8 @@ pub fn check_commit(trust: &Trust, c: &CommitObj, o: &Opts) -> Result<CommitResu
     if r.status != Status::Ok || r.signer_kind == "root" {
         return Ok(r);
     }
-    // Workflows and code owners: a grant never suffices (finding B2).
+    // Workflows, code owners (finding B2) and files that control AI tools: a
+    // grant never suffices.
     let mut prot: Vec<String> = PROTECTED_DEFAULT.iter().map(|s| s.to_string()).collect();
     prot.extend(
         trust
@@ -537,7 +654,7 @@ pub fn check_commit(trust: &Trust, c: &CommitObj, o: &Opts) -> Result<CommitResu
     if let Some(p) = r
         .paths
         .iter()
-        .find(|p| tenun_core::caps::scope_covers(&prot, p))
+        .find(|p| tenun_core::caps::scope_covers(&prot, p) || controls_agents(p))
         .cloned()
     {
         if o.approved {

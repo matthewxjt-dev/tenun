@@ -144,6 +144,11 @@ impl Ignore {
         is_secret_name(name) && !self.locally_allowed(rel, name)
     }
 
+    /// Has this replica allowed secrets in `rel` (`!name` in [`LOCAL_IGNORE_FILE`])?
+    pub fn secrets_allowed(&self, rel: &str) -> bool {
+        self.locally_allowed(rel, rel.rsplit('/').next().unwrap_or(rel))
+    }
+
     fn locally_allowed(&self, rel: &str, name: &str) -> bool {
         let mut allowed = false;
         for r in self.rules.iter().filter(|r| r.local && !r.dir_only) {
