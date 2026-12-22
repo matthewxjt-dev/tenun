@@ -27,6 +27,8 @@ struct GitCache {
     commits: std::collections::HashMap<String, CommitObj>,
     changed: std::collections::HashMap<String, Vec<String>>,
     new_blobs: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+    /// The parent side of the same diff: `mode:sha` by path.
+    old_blobs: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
 }
 
 /// A full object id (SHA-1 or SHA-256), the only kind of key the cache takes.
@@ -35,6 +37,9 @@ fn is_full_id(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
+
+/// (path, old `mode:sha`, new `mode:sha`).
+pub type StagedBlob = (String, Option<String>, Option<String>);
 
 /// One entry of `diff-tree --raw -z` output.
 struct RawEntry {
@@ -508,8 +513,15 @@ impl Git {
             String,
             std::collections::HashMap<String, String>,
         > = Default::default();
+        let mut old_blobs = blobs.clone();
         for e in entries {
             let id = e.commit.unwrap();
+            if let Some(o) = &e.old {
+                old_blobs
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(e.path.clone(), o.clone());
+            }
             if let Some(n) = &e.new {
                 blobs
                     .entry(id.clone())
@@ -528,6 +540,8 @@ impl Git {
             v.dedup();
             c.new_blobs
                 .insert(s.clone(), blobs.remove(&s).unwrap_or_default());
+            c.old_blobs
+                .insert(s.clone(), old_blobs.remove(&s).unwrap_or_default());
             c.changed.insert(s, v);
         }
     }
@@ -551,6 +565,83 @@ impl Git {
             }
         }
         self.blobs(&c.sha, paths)
+    }
+
+    /// What `paths` held (`mode:sha`) before `c`, in every parent.
+    pub fn blobs_before(&self, c: &CommitObj, paths: &[String]) -> Result<Vec<String>> {
+        if c.parents.len() <= 1 {
+            if let Some(m) = self.cache.lock().unwrap().old_blobs.get(&c.sha) {
+                return Ok(paths.iter().filter_map(|p| m.get(p).cloned()).collect());
+            }
+        }
+        let mut v = Vec::new();
+        for p in &c.parents {
+            v.extend(self.blobs(p, paths)?.into_values());
+        }
+        Ok(v)
+    }
+
+    /// Staged changes: (path, old `mode:sha`, new `mode:sha`).
+    pub fn staged_blobs(&self) -> Result<Vec<StagedBlob>> {
+        let out = self.bytes(
+            &[
+                "diff",
+                "--cached",
+                "--raw",
+                "--no-renames",
+                "--no-abbrev",
+                "-z",
+            ],
+            None,
+        )?;
+        Ok(parse_raw(&out)?
+            .0
+            .into_iter()
+            .map(|e| (e.path, e.old, e.new))
+            .collect())
+    }
+
+    /// Hand each of `ids` that is at most `max` bytes to `f`, reading a
+    /// bounded amount at a time.
+    pub fn each_blob(
+        &self,
+        ids: &[String],
+        max: usize,
+        mut f: impl FnMut(&str, &[u8]),
+    ) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let out = self.bytes(
+            &["cat-file", "--batch-check"],
+            Some((ids.join("\n") + "\n").as_bytes()),
+        )?;
+        let mut group: Vec<String> = Vec::new();
+        let mut bytes = 0;
+        for l in String::from_utf8_lossy(&out).lines() {
+            let w: Vec<&str> = l.split(' ').collect();
+            let size: usize = match w.as_slice() {
+                [_, "blob", n] => n
+                    .parse()
+                    .map_err(|_| crate::Error(format!("git cat-file --batch-check: {l}")))?,
+                _ => bail!("git cat-file --batch-check: {l}"),
+            };
+            if size > max {
+                continue;
+            }
+            if bytes + size > (64 << 20) && !group.is_empty() {
+                for (id, (_, data)) in self.read_objects(&std::mem::take(&mut group))? {
+                    f(&id, &data);
+                }
+                bytes = 0;
+            }
+            bytes += size;
+            group.push(w[0].to_string());
+        }
+        for (id, (_, data)) in self.read_objects(&group)? {
+            f(&id, &data);
+        }
+        Ok(())
     }
 
     /// Paths that differ between two commits (`None` = the empty tree).

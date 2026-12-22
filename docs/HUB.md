@@ -101,4 +101,5 @@ python3 scripts/bench-agents.py --agents 1,5,10,20
 - **One hub process owns its data folder.** Back that folder up. It holds your code unencrypted, and the hub's key.
 - **Writes are limited per token** (20 a second, bursts of 100). Give each agent its own token.
 - **The [plain-Git permissions](HOW_IT_WORKS.md) don't apply here.** The hub has its own grants (`tenun grant`), which are off until you set root keys.
+- **Pasted keys are stopped on the agent's side only.** `tenun commit` refuses common API keys and private keys, but the hub doesn't check for them, and it doesn't lock AI tool settings files the way `tenun verify` does. Review the exported commit.
 - **There's no web page.** The hub is an API that the `tenun` command talks to.

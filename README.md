@@ -21,6 +21,8 @@ When agents share a Git branch, one push gets in and the rest have to start over
 
 - **No pile-ups.** In our test, 100 agents landed 500 commits with no refused pushes.
 - **Mistakes stay contained.** An agent working on `docs/` can't quietly commit a change to `billing/`.
+- **AI tool settings stay locked.** Changing files like `.claude/settings.json` or `AGENTS.md` needs a person, whatever folders an agent has.
+- **Leaked keys get caught.** Tenun spots common API keys and private keys before they're committed.
 - **You know who did it.** Each agent signs its work with its own key.
 - **You can stop one agent.** Revoke it, or let its access expire. The others keep working.
 

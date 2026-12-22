@@ -92,7 +92,8 @@ pub struct Policy {
     #[serde(default)]
     pub unsigned_agents: Action,
     /// Extra paths whose change needs a root signature or an approval of the
-    /// head, on top of `.github/workflows/`, `.github/actions/` and CODEOWNERS.
+    /// head, on top of `.github/workflows/`, `.github/actions/`, CODEOWNERS and
+    /// the files that control AI tools.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protected: Vec<String>,
     /// Per vendor: `copilot`, `claude`, `cursor`, `codex`, `devin`, `jules`, …

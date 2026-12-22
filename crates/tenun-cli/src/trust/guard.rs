@@ -22,6 +22,24 @@ pub const MARK: &str = "tenun-guard";
 /// Worktrees without a Tenun agent key, or repositories without
 /// `.tenun-trust.json`, are not guarded.
 pub fn check_paths(git: &Git, paths: &[String], now: i64, source: &str) -> Result<Option<String>> {
+    let Some((t, key)) = guarded_agent(git)? else {
+        return Ok(None);
+    };
+    let at = At {
+        ms: now,
+        commit: None,
+    };
+    match t.authorize(&key, paths, at) {
+        Ok(_) => Ok(None),
+        Err(e) => {
+            let _ = super::audit::record_refusal(git, &t, &key, paths, &e, source);
+            Ok(Some(e))
+        }
+    }
+}
+
+/// The trust records and the key of this worktree, when Tenun guards it.
+fn guarded_agent(git: &Git) -> Result<Option<(Trust, super::sshkey::Key)>> {
     let Some((key, _)) = store::signing_key_of(git) else {
         return Ok(None);
     };
@@ -38,17 +56,59 @@ pub fn check_paths(git: &Git, paths: &[String], now: i64, source: &str) -> Resul
         // server policy for unsigned work decides, not this hook.
         return Ok(None);
     }
-    let at = At {
-        ms: now,
-        commit: None,
+    Ok(Some((t, key)))
+}
+
+/// A key or token the staged changes would add in an agent's worktree.
+fn staged_secret(git: &Git) -> Result<Option<String>> {
+    use crate::secrets;
+    let Some((t, key)) = guarded_agent(git)? else {
+        return Ok(None);
     };
-    match t.authorize(&key, paths, at) {
-        Ok(_) => Ok(None),
-        Err(e) => {
-            let _ = super::audit::record_refusal(git, &t, &key, paths, &e, source);
-            Ok(Some(e))
+    if t.roots.contains(&key) {
+        return Ok(None);
+    }
+    let id = |ms: &Option<String>| {
+        let (mode, id) = ms.as_deref()?.split_once(':')?;
+        (mode != "160000").then(|| id.to_string())
+    };
+    let staged = git.staged_blobs()?;
+    let old: std::collections::BTreeSet<String> =
+        staged.iter().filter_map(|(_, o, _)| id(o)).collect();
+    let mut ids = old.clone();
+    ids.extend(staged.iter().filter_map(|(_, _, n)| id(n)));
+    let ids: Vec<String> = ids.into_iter().collect();
+    let mut found = std::collections::HashMap::new();
+    git.each_blob(&ids, secrets::MAX_SCAN, |id, data| {
+        found.insert(id.to_string(), secrets::scan(data));
+    })?;
+    let had: Vec<secrets::Finding> = old
+        .iter()
+        .filter_map(|i| found.get(i))
+        .flatten()
+        .cloned()
+        .collect();
+    for (p, _, n) in &staged {
+        let Some(new) = id(n).and_then(|i| found.get(&i)) else {
+            continue;
+        };
+        if let Some(f) = secrets::not_in(new, &had).first() {
+            let why = format!(
+                "{p}:{} looks like it holds a secret ({}). Take it out and read it from the environment. If the key is real, replace it too",
+                f.line, f.kind
+            );
+            let _ = super::audit::record_refusal(
+                git,
+                &t,
+                &key,
+                std::slice::from_ref(p),
+                &why,
+                "pre-commit",
+            );
+            return Ok(Some(why));
         }
     }
+    Ok(None)
 }
 
 pub fn pre_commit(git: &Git, now: i64) -> Result<Option<String>> {
@@ -56,7 +116,10 @@ pub fn pre_commit(git: &Git, now: i64) -> Result<Option<String>> {
     if paths.is_empty() {
         return Ok(None);
     }
-    check_paths(git, &paths, now, "pre-commit")
+    if let Some(e) = check_paths(git, &paths, now, "pre-commit")? {
+        return Ok(Some(e));
+    }
+    staged_secret(git)
 }
 
 /// `pre-push` stdin: `<local ref> <local sha> <remote ref> <remote sha>` per line.

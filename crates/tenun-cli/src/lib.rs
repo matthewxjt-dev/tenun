@@ -21,6 +21,7 @@ pub mod order;
 pub mod perms;
 pub mod remote;
 pub mod safefs;
+pub mod secrets;
 pub mod store;
 pub mod trust;
 
