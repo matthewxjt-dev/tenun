@@ -96,7 +96,7 @@ python3 scripts/bench-agents.py --agents 1,5,10,20
 ## Limits
 
 - **Keep it on your own machine or a private network.** The hub speaks plain HTTP and hasn't had an independent security audit. Always use `--auth`. If other machines connect, put a TLS proxy in front.
-- **Not for large media.** Every command loads the whole history. On a 266 MB project with images and video, a one-file commit took about 1.4 seconds and 1 GB of memory. On 3,000 small code files it took 0.14 seconds.
+- **Not for large media.** Every command loads the whole history. On a 266 MB project with images and video, a one-file commit took about 0.3 seconds and 0.7 GB of memory. On 3,000 small code files it took 0.03 seconds.
 - **History only grows.** There is no pruning yet.
 - **One hub process owns its data folder.** Back that folder up. It holds your code unencrypted, and the hub's key.
 - **Writes are limited per token** (20 a second, bursts of 100). Give each agent its own token.

@@ -131,6 +131,86 @@ pub struct Scan {
     pub files: BTreeMap<String, FileData>,
     /// Paths present but not versioned, with the reason.
     pub skipped: Vec<(String, String)>,
+    /// Files not read because they are known to match the base (see [`Clean`]).
+    pub clean: Clean,
+    /// What to trust as unchanged, from the last scan.
+    known: Clean,
+    /// The stat of each file read, and its newest timestamp (ms since the epoch).
+    stats: BTreeMap<String, (String, u128)>,
+}
+
+/// Files known to hold exactly what the base state holds, by path, with the
+/// stat they had then (size, times, inode, mode). A file whose stat is still
+/// the same is not read or parsed again. Kept in `.tenun/clean`, bound to one
+/// base state.
+pub type Clean = BTreeMap<String, String>;
+
+/// A file's stat is only remembered once its last change is this old, so a
+/// later write can never land on the same timestamp (Git's "racy" rule).
+const CLEAN_GRACE_MS: u128 = 2000;
+
+#[cfg(unix)]
+fn stat_of(md: &fs::Metadata) -> Option<(String, u128)> {
+    use std::os::unix::fs::MetadataExt;
+    let ns = |s: i64, n: i64| s as i128 * 1_000_000_000 + n as i128;
+    let (m, c) = (
+        ns(md.mtime(), md.mtime_nsec()),
+        ns(md.ctime(), md.ctime_nsec()),
+    );
+    Some((
+        format!("{} {m} {c} {} {:o}", md.len(), md.ino(), md.mode()),
+        (m.max(c).max(0) / 1_000_000) as u128,
+    ))
+}
+
+/// Without a change time there is no safe way to tell (a copy can keep the
+/// modification time), so every file is read.
+#[cfg(not(unix))]
+fn stat_of(_: &fs::Metadata) -> Option<(String, u128)> {
+    None
+}
+
+fn clean_path(root: &Path) -> PathBuf {
+    meta(root).join("clean")
+}
+
+fn read_clean(root: &Path) -> (String, Clean) {
+    let text = fs::read_to_string(clean_path(root)).unwrap_or_default();
+    let mut lines = text.lines();
+    let key = lines.next().unwrap_or_default().to_string();
+    let map = lines
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(st, p)| (p.to_string(), st.to_string()))
+        .collect();
+    (key, map)
+}
+
+fn write_clean(root: &Path, key: &str, map: &Clean) {
+    let mut out = format!("{key}\n");
+    for (p, st) in map.iter().filter(|(p, _)| !p.contains(['\n', '\r'])) {
+        out.push_str(&format!("{st}\t{p}\n"));
+    }
+    let tmp = meta(root).join(format!("clean.{}.tmp", std::process::id()));
+    if fs::write(&tmp, out).is_err() || fs::rename(&tmp, clean_path(root)).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+/// Does `p` rename a definition? Callers in other files then change too, so
+/// every file has to be looked at.
+fn renames(p: &Pending) -> bool {
+    p.modules.iter().any(|(_, ops)| {
+        ops.iter().any(|op| {
+            matches!(
+                op,
+                Op::Set {
+                    target: tenun_core::Target::Def(_),
+                    field: tenun_core::Field::Name,
+                    ..
+                }
+            )
+        })
+    })
 }
 
 impl Pending {
@@ -711,13 +791,25 @@ impl Store {
     /// Symbolic links are never followed, and paths every replica would refuse
     /// (`.git`, `.tenun`, `..`, control characters...) are never read.
     pub fn scan(&self) -> Scan {
+        self.scan_trusting(Clean::new())
+    }
+
+    /// [`Store::scan`], leaving out (into `Scan::clean`) each file whose stat
+    /// is still the one in `known`.
+    fn scan_trusting(&self, known: Clean) -> Scan {
         let max = self.max_file_size();
-        let mut out = Scan::default();
+        let mut out = Scan {
+            known,
+            ..Scan::default()
+        };
         let ig = Ignore::for_tree(&self.root);
         walk(&self.root, "", &ig, max, &mut out);
         let base = self.base_repo();
         for m in tenun_core::repo::layout(&base).keys() {
-            if out.files.contains_key(&**m) || out.skipped.iter().any(|(p, _)| p == &**m) {
+            if out.files.contains_key(&**m)
+                || out.clean.contains_key(&**m)
+                || out.skipped.iter().any(|(p, _)| p == &**m)
+            {
                 continue;
             }
             // A tracked environment file (someone else committed `.env`) is
@@ -747,6 +839,7 @@ impl Store {
             let tracked = out
                 .files
                 .keys()
+                .chain(out.clean.keys())
                 .filter(|f| f.starts_with(dir.as_str()))
                 .count();
             if tracked > 0 {
@@ -772,13 +865,89 @@ impl Store {
 
     /// What `commit` would record now: the working tree diffed against its base.
     pub fn pending(&self) -> Result<Pending> {
-        let scan = self.scan();
+        let key = self.clean_key();
+        let (old_key, known) = read_clean(&self.root);
+        let known = if old_key == key { known } else { Clean::new() };
+        if !known.is_empty() {
+            let (p, clean) = self.pending_trusting(known.clone())?;
+            // A rename reaches into files that were not read: look at them all.
+            if !renames(&p) {
+                // Debug builds check the shortcut against the full answer.
+                if cfg!(debug_assertions) {
+                    let (full, _) = self.pending_trusting(Clean::new())?;
+                    assert!(
+                        full.modules == p.modules
+                            && full.conflicted == p.conflicted
+                            && full.unparsable == p.unparsable
+                            && full.skipped == p.skipped,
+                        "skipping unchanged files changed the result"
+                    );
+                }
+                if clean != known {
+                    write_clean(&self.root, &key, &clean);
+                }
+                return Ok(p);
+            }
+        }
+        let (p, clean) = self.pending_trusting(Clean::new())?;
+        if clean != known || old_key != key {
+            write_clean(&self.root, &key, &clean);
+        }
+        Ok(p)
+    }
+
+    /// [`Store::pending`] that reads only files whose stat is not in `known`,
+    /// and the files that may be skipped next time.
+    fn pending_trusting(&self, known: Clean) -> Result<(Pending, Clean)> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let scan = self.scan_trusting(known);
         let base = self.base_repo();
         // Present but not versioned (too large, a link...): never a deletion.
-        let keep: BTreeSet<String> = scan.skipped.iter().map(|(p, _)| p.clone()).collect();
+        // Unchanged files are present too, with nothing to record.
+        let keep: BTreeSet<String> = scan
+            .skipped
+            .iter()
+            .map(|(p, _)| p.clone())
+            .chain(scan.clean.keys().cloned())
+            .collect();
         let mut p = diff_tree(&base, &scan.files, &keep)?;
         p.skipped = scan.skipped;
-        Ok(p)
+        let grace = std::env::var("TENUN_CLEAN_GRACE_MS")
+            .ok()
+            .filter(|_| cfg!(debug_assertions))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(CLEAN_GRACE_MS);
+        let mut clean = scan.clean;
+        for (path, (stat, newest)) in scan.stats {
+            let settled = now >= newest + grace;
+            let recorded = p.modules.iter().any(|(m, _)| *m == path)
+                || p.conflicted.contains(&path)
+                || p.unparsable.iter().any(|(m, _)| *m == path);
+            if settled && !recorded {
+                clean.insert(path, stat);
+            }
+        }
+        Ok((p, clean))
+    }
+
+    /// Names the base state (and the size limit) that `.tenun/clean` is about.
+    pub fn clean_key(&self) -> String {
+        let mut b = format!("v1 {}", self.max_file_size()).into_bytes();
+        for id in &self.base {
+            b.extend_from_slice(id.to_hex().as_bytes());
+        }
+        tenun_core::hash::Hash::of(&b).to_hex()
+    }
+
+    /// After a commit that only recorded what the edited files hold: files
+    /// that matched the base `was` still match the new one.
+    pub fn carry_clean(&self, was: &str) {
+        let (key, map) = read_clean(&self.root);
+        if key == was {
+            write_clean(&self.root, &self.clean_key(), &map);
+        }
     }
 
     /// Sign and persist one change per module, each on top of the current heads,
@@ -962,6 +1131,7 @@ pub fn read_log(root: &Path) -> Result<Vec<Arc<Change>>> {
     // the log is never in memory twice.
     let mut file = std::io::BufReader::with_capacity(1 << 20, file);
     let mut at = 0u64;
+    let mut raws = Vec::new();
     // A torn trailing record (crash mid-append): drop it, like the hub does.
     let torn = |at: u64| -> Result<()> {
         eprintln!(
@@ -987,10 +1157,14 @@ pub fn read_log(root: &Path) -> Result<Vec<Arc<Change>>> {
         }
         let mut raw = vec![0u8; n as usize];
         file.read_exact(&mut raw)?;
-        // Stored or served history: decoded under the rules it was
-        // accepted with (the name rule is enforced when a change is
-        // signed and when a hub takes a push), so nothing is dropped.
-        match Change::decode_before_name_rule(raw) {
+        raws.push(raw);
+        at += 4 + n;
+    }
+    // Stored or served history: decoded under the rules it was
+    // accepted with (the name rule is enforced when a change is
+    // signed and when a hub takes a push), so nothing is dropped.
+    for r in tenun_core::change::decode_stored(raws) {
+        match r {
             Ok(c) => changes.push(Arc::new(c)),
             // Stored before this version refused it (e.g. a path that escapes the tree):
             // leave it out, keep the rest of the replica usable.
@@ -1002,7 +1176,6 @@ pub fn read_log(root: &Path) -> Result<Vec<Arc<Change>>> {
             }
             Err(e) => bail!("corrupt change: {e:?}"),
         }
-        at += 4 + n;
     }
     Ok(changes)
 }
@@ -1105,6 +1278,15 @@ fn walk(root: &Path, rel_dir: &str, parent: &Ignore, max: u64, out: &mut Scan) {
                     format!("path not allowed ({err})"),
                 ));
                 continue;
+            }
+            if md.len() <= max {
+                if let Some((stat, newest)) = stat_of(&md) {
+                    if out.known.get(&rel) == Some(&stat) {
+                        out.clean.insert(rel, stat);
+                        continue;
+                    }
+                    out.stats.insert(rel.clone(), (stat, newest));
+                }
             }
             read_file(&e.path(), &md, &rel, max, out);
         }

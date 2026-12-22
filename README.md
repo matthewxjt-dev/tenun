@@ -27,6 +27,7 @@ When agents share a Git branch, one push gets in and the rest have to start over
 - **Leaked keys get caught.** Tenun spots common API keys and private keys before they're committed.
 - **You know who did it.** Each agent signs its work with its own key.
 - **You can stop one agent.** Revoke it, or let its access expire. The others keep working.
+- **Commits stay quick.** A one-file commit in a project with 3,000 code files took 0.03 seconds in our test.
 - **Your computer keeps up.** Heavy builds take turns, and working copies share disk space on a Mac. [Add it to Claude Code, Codex or Cursor](docs/AGENT_TOOLS.md).
 
 ## Two parts, use either
@@ -91,7 +92,7 @@ Tenun is early. It has been tested on copies of real repositories, not yet throu
 - **Local hooks aren't a security boundary.** `git commit --no-verify` skips them. The control is `tenun verify` as a required check in CI.
 - **An agent running as your OS user can read other agents' keys.** For real separation, give each agent its own OS user or container, and its own clone.
 - **The GitHub Action hasn't been confirmed as a required check on github.com yet.** Test it on your repository before relying on it.
-- **The hub isn't ready for large media repositories, and belongs on a private network.** On a 266 MB project with images and video, a one-file commit took about 1.4 seconds and 1 GB of memory. [All hub limits](docs/HUB.md#limits).
+- **The hub isn't ready for large media repositories, and belongs on a private network.** On a 266 MB project with images and video, a one-file commit took about 0.3 seconds and 0.7 GB of memory. [All hub limits](docs/HUB.md#limits).
 - **Tenun doesn't judge code.** It tells you who made a change and whether they were allowed to, not whether the change is correct.
 
 [How it works](docs/HOW_IT_WORKS.md) covers the permissions model and its limits in full.
