@@ -135,6 +135,10 @@ pub struct AgentNewArgs {
     pub expires_in: Option<String>,
     #[arg(long)]
     pub delegate: bool,
+    /// Experimental: sign with an ML-DSA-44 + Ed25519 key, so a quantum computer can't forge the
+    /// agent's commits. Needs OpenSSH 10.5. Grants are still signed with Ed25519.
+    #[arg(long, conflicts_with = "delegate")]
+    pub quantum_resistant: bool,
     /// Create a new Git worktree here for the agent (recommended), instead of configuring this one.
     #[arg(long)]
     pub worktree: Option<PathBuf>,
@@ -899,8 +903,13 @@ fn agent_new(here: &Path, a: AgentNewArgs) {
         None => git.clone(),
     };
     let dir = agent::new_key_dir(&a.label).or_die();
-    let (kp, key_file) = store::write_keypair(&dir, &a.label).or_die();
-    let c = match t.grant(&me, kp.public(), &a.label, &a.scope, acts, not_after, now) {
+    let (key, key_file) = if a.quantum_resistant {
+        store::write_combined_keypair(&dir, &a.label)
+    } else {
+        store::write_keypair(&dir, &a.label).map(|(kp, f)| (kp.public(), f))
+    }
+    .or_die();
+    let c = match t.grant(&me, key, &a.label, &a.scope, acts, not_after, now) {
         Ok(c) => c,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&dir);
@@ -909,7 +918,7 @@ fn agent_new(here: &Path, a: AgentNewArgs) {
     };
     let _ = super::audit::record_grant(&git, &t, &c);
     let signers = agent::write_signers(&t).or_die();
-    agent::configure_signing(&wt, &key_file, &a.label, &kp.public(), &signers).or_die();
+    agent::configure_signing(&wt, &key_file, &a.label, &key, &signers).or_die();
     let g = t
         .repo
         .grants()
@@ -918,7 +927,15 @@ fn agent_new(here: &Path, a: AgentNewArgs) {
         .cloned()
         .unwrap();
     println!("agent {}: key {}", a.label, key_file.display());
-    println!("  {}", sshkey::public_line(&kp.public(), &a.label));
+    if a.quantum_resistant {
+        println!(
+            "  quantum-resistant (ML-DSA-44 + Ed25519), id {}",
+            tenun_core::hash::hex(&key)
+        );
+        println!("  note: grants and revokes are still signed with Ed25519 only");
+    } else {
+        println!("  {}", sshkey::public_line(&key, &a.label));
+    }
     println!("  grant {}", grant_line(&t, &g, now));
     println!(
         "  Git in {} now signs every commit with this key (gpg.format=ssh); check with: git log --show-signature",

@@ -47,6 +47,7 @@ pub fn is_secret_name(name: &str) -> bool {
             | "id_dsa"
             | "id_ecdsa"
             | "id_ed25519"
+            | "id_mldsa44_ed25519"
     ) {
         return true;
     }

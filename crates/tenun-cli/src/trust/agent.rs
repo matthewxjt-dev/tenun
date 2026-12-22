@@ -19,6 +19,30 @@ use super::sshkey;
 use super::store::{self, Trust};
 use crate::Result;
 
+/// The file name of a combined (quantum-resistant) agent key.
+pub const COMBINED_FILE: &str = "id_mldsa44_ed25519";
+
+/// `<key file>.pub`.
+pub fn pub_path(key_file: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.pub", key_file.display()))
+}
+
+/// The public keys of the combined agent keys on this machine, by id. A grant
+/// names such a key by its id only, so the key itself comes from its file.
+fn local_combined_keys() -> std::collections::HashMap<Key, String> {
+    let mut m = std::collections::HashMap::new();
+    let dirs = store::tenun_home().and_then(|h| Ok(std::fs::read_dir(h.join("agents"))?));
+    for d in dirs.into_iter().flatten().flatten() {
+        if let Ok(t) = std::fs::read_to_string(pub_path(&d.path().join(COMBINED_FILE))) {
+            if let Ok(id) = sshkey::parse_public(&t) {
+                let key: Vec<&str> = t.split_whitespace().take(2).collect();
+                m.insert(id, key.join(" "));
+            }
+        }
+    }
+    m
+}
+
 /// `claude #3` → `claude-3`.
 pub fn slug(label: &str) -> String {
     let mut s = String::new();
@@ -65,16 +89,25 @@ pub fn allowed_signers(t: &Trust) -> String {
             ));
         }
     }
+    let combined = local_combined_keys();
     let mut seen = std::collections::HashSet::new();
     for g in t.repo.grants() {
         if t.roots.contains(&g.aud) || !seen.insert(g.aud) {
             continue;
         }
         let label = t.label_of(&g.aud);
+        let line = if sshkey::is_combined(&g.aud) {
+            match combined.get(&g.aud) {
+                Some(l) => l.clone(),
+                None => continue, // made on another machine
+            }
+        } else {
+            sshkey::public_line(&g.aud, "")
+        };
         lines.push(format!(
             "{} namespaces=\"git\" {}",
             principal(&label, &g.aud),
-            sshkey::public_line(&g.aud, "")
+            line
         ));
     }
     let mut s = lines.join("\n");
@@ -131,7 +164,7 @@ pub fn new_key_dir(label: &str) -> Result<PathBuf> {
         } else {
             base.join(format!("{s}-{n}"))
         };
-        if !d.join("id_ed25519").exists() {
+        if !d.join("id_ed25519").exists() && !d.join(COMBINED_FILE).exists() {
             return Ok(d);
         }
     }

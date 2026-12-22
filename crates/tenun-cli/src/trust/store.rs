@@ -143,7 +143,13 @@ impl TrustConfig {
         }
         c.repo_id_bytes()?;
         for r in &c.roots {
-            sshkey::parse_public(&r.key)?;
+            let k = sshkey::parse_public(&r.key)?;
+            if sshkey::is_combined(&k) {
+                bail!(
+                    "root `{}` must be an ssh-ed25519 key: grants are signed with Ed25519",
+                    r.label
+                );
+            }
             if has_control(&r.label) || r.label.len() > 128 {
                 bail!("{CONFIG_FILE}: a root label has control characters or is longer than 128 bytes");
             }
@@ -204,6 +210,23 @@ pub fn write_keypair(dir: &Path, comment: &str) -> Result<(Keypair, std::path::P
         format!("{}\n", sshkey::public_line(&kp.public(), comment)),
     )?;
     Ok((kp, path))
+}
+
+/// Write a new combined (quantum-resistant) key pair in `dir`; its id and file.
+pub fn write_combined_keypair(dir: &Path, comment: &str) -> Result<(Key, std::path::PathBuf)> {
+    std::fs::create_dir_all(dir)?;
+    set_mode(dir, 0o700)?;
+    let path = dir.join(super::agent::COMBINED_FILE);
+    if path.exists() {
+        bail!("{} already exists", path.display());
+    }
+    match sshkey::generate_combined(&path, comment) {
+        Ok(id) => Ok((id, path)),
+        Err(e) => {
+            let _ = std::fs::remove_dir(dir); // only if nothing was written
+            Err(e)
+        }
+    }
 }
 
 #[cfg(unix)]
