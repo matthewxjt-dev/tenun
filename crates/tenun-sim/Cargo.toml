@@ -1,0 +1,20 @@
+[package]
+name = "tenun-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+description = "Tenun benchmarks and simulations (tenun-sim versus, gossip, bench)"
+readme = "../../README.md"
+keywords = ["vcs","benchmark","simulation"]
+categories = ["development-tools"]
+publish = false
+
+[dependencies]
+tenun-core.workspace = true
+tenun-lang.workspace = true
+rayon.workspace = true
+diffy.workspace = true
+clap.workspace = true

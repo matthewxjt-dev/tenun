@@ -1,0 +1,38 @@
+[package]
+name = "tenun-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+description = "Tenun CLI (`tenun`): control what each AI agent may change in a Git repository, and prove who changed what"
+readme = "../../README.md"
+keywords = ["vcs","version-control","git","mcp","ai-agents"]
+categories = ["development-tools","command-line-utilities"]
+
+[lib]
+name = "tenun_cli"
+path = "src/lib.rs"
+
+[dependencies]
+tenun-core.workspace = true
+tenun-lang.workspace = true
+clap.workspace = true
+ureq = { version = "3", features = ["json"] }
+sha2 = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+ed25519-dalek.workspace = true
+bcrypt-pbkdf = "0.11.0"
+aes = "0.9.3"
+ctr = "0.10.1"
+zeroize = "1.9.1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "tenun"
+path = "src/main.rs"

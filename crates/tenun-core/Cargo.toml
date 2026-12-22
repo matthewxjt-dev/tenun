@@ -1,0 +1,24 @@
+[package]
+name = "tenun-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+description = "Tenun engine: signed, content-addressed changes that merge by set union, policy views and set reconciliation"
+readme = "../../README.md"
+keywords = ["vcs","version-control","crdt","ai-agents","merge"]
+categories = ["development-tools","data-structures"]
+
+[dependencies]
+blake3.workspace = true
+ed25519-dalek.workspace = true
+rayon.workspace = true
+smallvec.workspace = true
+unicode-normalization.workspace = true
+unicode-ident.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tenun-lang.workspace = true

@@ -1,0 +1,46 @@
+# Copy to .github/workflows/tenun-verify.yml on your default branch.
+#
+# Why pull_request_target: with `pull_request`, GitHub runs the workflow file
+# from the pull request itself, so a pull request could replace this check.
+# `pull_request_target` runs the copy on your base branch. This workflow never
+# checks out, builds or runs the pull request's code: tenun reads its commits
+# as Git objects only. Keep it that way.
+#
+# Then, in Settings > Rules > Rulesets for your default branch:
+#   - Require status check "tenun-verify / verify", source "GitHub Actions".
+#   - Require a pull request with at least 1 approval, and "Dismiss stale
+#     pull request approvals when new commits are pushed".
+#   - Require review from Code Owners, with CODEOWNERS covering .github/**
+#     and .tenun-trust.json.
+# Residual risk: a required check is matched by name and source app. Another
+# GitHub Actions workflow could report a check with the same name. Tenun's
+# check refuses pull requests that change .github/workflows without a root
+# signature or an approval, and code owners must review those files. For
+# the strongest setup, use an organization ruleset that requires this
+# workflow from a separate, protected repository.
+#
+# After approving a pull request, re-run this check (or push), so it sees the
+# approval of the current head.
+name: tenun-verify
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      # The base branch (pull_request_target's default), never the PR head.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Pin both the action and the Tenun build to a reviewed commit SHA.
+      - uses: matthewxjt-dev/tenun/integrations/github-action/verify@<TENUN_COMMIT_SHA>
+        with:
+          tenun-rev: <TENUN_COMMIT_SHA>

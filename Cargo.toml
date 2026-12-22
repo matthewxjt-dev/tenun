@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = ["crates/tenun-core", "crates/tenun-lang", "crates/tenun-sim", "crates/tenun-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/matthewxjt-dev/tenun"
+homepage = "https://github.com/matthewxjt-dev/tenun"
+authors = ["Matthew Jacome"]
+
+[workspace.dependencies]
+tenun-core = { path = "crates/tenun-core", version = "0.1.0" }
+tenun-lang = { path = "crates/tenun-lang", version = "0.1.0" }
+blake3 = "1.8"
+ed25519-dalek = { version = "3.0", features = ["batch"] }
+rayon = "1.12"
+smallvec = { version = "1", features = ["union"] }
+tree-sitter = "0.27"
+tree-sitter-python = "0.25"
+diffy = "0.5"
+rand = "0.10"
+rand_chacha = "0.10"
+clap = { version = "4.6", features = ["derive"] }
+proptest = "1"
+unicode-normalization = "0.1"
+unicode-ident = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = 1
+
+[profile.test]
+opt-level = 2

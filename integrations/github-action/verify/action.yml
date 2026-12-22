@@ -1,0 +1,175 @@
+name: Tenun verify
+description: >
+  Check that every commit in a pull request (or push) was made inside its AI
+  agent's grant: the Tenun SSH signature verifies, the key's grant chains to a
+  root in .tenun-trust.json on the base branch, every changed path is in scope,
+  the grant had not expired at push time and was not revoked. Commits without a
+  Tenun key follow the repository's policy (by default they need an approval of
+  the exact head). Run it from pull_request_target (see verify-example.yml):
+  the pull request's code is fetched as data and never built or run.
+inputs:
+  tenun-repo:
+    description: HTTPS Git URL of the Tenun source to build. Never a path inside the checkout.
+    default: https://github.com/matthewxjt-dev/tenun
+  tenun-rev:
+    description: Full 40-character commit SHA of Tenun to build (pinned; also the cache key).
+    required: true
+  github-token:
+    description: Token to read reviews, commits and check suites (needs contents and pull-requests read).
+    default: ${{ github.token }}
+  allow-bootstrap:
+    description: "'true' only for the pull request that first adds .tenun-trust.json."
+    default: 'false'
+  upload-artifact:
+    description: "Keep the JSON report, the audit log and the evidence report as an artifact ('true' or 'false')."
+    default: 'true'
+outputs:
+  passed:
+    description: "'true' when every commit passed."
+    value: ${{ steps.verify.outputs.passed }}
+  report:
+    description: Path of the JSON report.
+    value: ${{ steps.verify.outputs.report }}
+runs:
+  using: composite
+  steps:
+    - name: Check inputs
+      shell: bash
+      env:
+        REPO: ${{ inputs.tenun-repo }}
+        REV: ${{ inputs.tenun-rev }}
+      run: |
+        set -euo pipefail
+        [[ "$REV" =~ ^[0-9a-f]{40}$ ]] || { echo "tenun-rev must be a full commit SHA"; exit 1; }
+        [[ "$REPO" =~ ^https:// ]] || { echo "tenun-repo must be an https:// URL, never a path in the checkout"; exit 1; }
+        echo "TENUN=$HOME/.tenun-action/$REV/bin/tenun" >> "$GITHUB_ENV"
+    - name: Cache the pinned tenun build
+      id: bin
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ~/.tenun-action/${{ inputs.tenun-rev }}
+        key: tenun-cli-${{ runner.os }}-${{ inputs.tenun-rev }}
+    - name: Install Rust
+      if: steps.bin.outputs.cache-hit != 'true'
+      uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
+      with:
+        toolchain: stable
+    - name: Build tenun at the pinned commit
+      if: steps.bin.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        REPO: ${{ inputs.tenun-repo }}
+        REV: ${{ inputs.tenun-rev }}
+      run: cargo install --locked --git "$REPO" --rev "$REV" --root "$HOME/.tenun-action/$REV" tenun-cli
+    - name: Fetch history, the pull request head (as data) and trust records
+      id: fetch
+      shell: bash
+      env:
+        PR: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+        if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+          git fetch --no-tags --unshallow origin
+        fi
+        if [ -n "${PR:-}" ]; then
+          # Objects only: the pull request's files are never checked out, built or run.
+          git fetch --no-tags origin "+refs/pull/$PR/head:refs/tenun-ci/pr-head"
+        fi
+        git fetch --no-tags origin '+refs/tenun/trust:refs/tenun/trust' \
+          || echo "No refs/tenun/trust on origin yet."
+        git fetch --no-tags origin '+refs/notes/ai:refs/notes/ai' '+refs/notes/agent-trace:refs/notes/agent-trace' 2>/dev/null || true
+    - name: Restore the last trust tip a trusted run saw
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/tenun-floor
+        key: tenun-trust-floor-${{ github.run_id }}
+        restore-keys: tenun-trust-floor-
+    - name: Read reviews, reviewer permissions, commits and push time from GitHub
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR: ${{ github.event.pull_request.number }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
+      run: |
+        set -uo pipefail
+        t="$RUNNER_TEMP"
+        if [ -n "${PR:-}" ]; then
+          # A failed reviews fetch means no approval (fails closed).
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --jq '.[]' | jq -s . > "$t/tenun-reviews.json" || echo '[]' > "$t/tenun-reviews.json"
+          # Authors and committers of the PR's commits may not approve it.
+          # Fail closed (finding R3-L5): without this list nobody can be excluded.
+          if ! gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" --jq '.[]' | jq -s . > "$t/tenun-commits.json"; then
+            echo "::error::cannot read the pull request's commits; failing closed"; exit 1
+          fi
+          n=$(jq length "$t/tenun-commits.json")
+          if [ "$n" -ge 250 ]; then
+            echo "::error::the pull request has $n commits; GitHub lists at most 250, so Tenun cannot see who made them all. Split it."; exit 1
+          fi
+          # Only reviewers with write access count.
+          echo '{}' > "$t/tenun-permissions.json"
+          for u in $(jq -r '.[] | select(.state == "APPROVED") | .user.login' "$t/tenun-reviews.json" | sort -u); do
+            p=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$u/permission" --jq .permission 2>/dev/null || echo none)
+            jq --arg u "$u" --arg p "$p" '. + {($u): $p}' "$t/tenun-permissions.json" > "$t/p.tmp" && mv "$t/p.tmp" "$t/tenun-permissions.json"
+          done
+        fi
+        # When GitHub first saw the head: its earliest check suite (set by GitHub, not the committer).
+        pushed=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-suites" --jq '[.check_suites[].created_at] | min // empty' 2>/dev/null || true)
+        echo "TENUN_PUSHED_AT=$pushed" >> "$GITHUB_ENV"
+    - name: tenun verify
+      id: verify
+      shell: bash
+      env:
+        ALLOW_BOOTSTRAP: ${{ inputs.allow-bootstrap }}
+      run: |
+        set -uo pipefail
+        t="$RUNNER_TEMP"
+        export TENUN_AUDIT_LOG="$t/tenun-audit.jsonl"
+        echo "TENUN_AUDIT_LOG=$TENUN_AUDIT_LOG" >> "$GITHUB_ENV"
+        report="$t/tenun-verify.json"
+        echo "report=$report" >> "$GITHUB_OUTPUT"
+        args=(verify --github-event "$GITHUB_EVENT_PATH" --json-out "$report" --summary-md "$GITHUB_STEP_SUMMARY")
+        [ -s "$t/tenun-reviews.json" ] && args+=(--github-reviews "$t/tenun-reviews.json")
+        [ -s "$t/tenun-commits.json" ] && args+=(--github-commits "$t/tenun-commits.json")
+        [ -s "$t/tenun-permissions.json" ] && args+=(--github-permissions "$t/tenun-permissions.json")
+        # After GitHub merged a pull request, its merge, squash or rebase
+        # commits carry no Tenun keys: record and report, never block. The
+        # gate is the pull request check (finding R2-L3).
+        [ "$GITHUB_EVENT_NAME" = "push" ] && args+=(--report-only)
+        [ -s "$t/tenun-floor/trust-floor" ] && args+=(--trust-floor "$(cat "$t/tenun-floor/trust-floor")")
+        [ -n "${TENUN_PUSHED_AT:-}" ] && args+=(--pushed-at "$TENUN_PUSHED_AT")
+        [ "$ALLOW_BOOTSTRAP" = "true" ] && [ "$GITHUB_EVENT_NAME" != "push" ] && args+=(--allow-bootstrap)
+        if "$TENUN" "${args[@]}"; then
+          echo "passed=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "passed=false" >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
+    - name: Remember the trust tip for the next run
+      id: floor
+      if: always() && hashFiles(format('{0}/tenun-verify.json', runner.temp)) != ''
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/tenun-floor"
+        git rev-parse --verify -q refs/tenun/trust > "$RUNNER_TEMP/tenun-floor/trust-floor" || true
+    - name: Save the trust tip
+      if: always() && steps.floor.outcome == 'success'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/tenun-floor
+        key: tenun-trust-floor-${{ github.run_id }}-${{ github.run_attempt }}
+    - name: Evidence report
+      if: always() && steps.floor.outcome == 'success'
+      shell: bash
+      run: |
+        "$TENUN" audit report --out "$RUNNER_TEMP/tenun-evidence.md" || true
+        "$TENUN" audit head || true
+    - name: Keep the report, audit log and evidence
+      if: always() && steps.floor.outcome == 'success' && inputs.upload-artifact == 'true'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: tenun-verify-${{ github.run_id }}-${{ github.run_attempt }}
+        path: |
+          ${{ runner.temp }}/tenun-verify.json
+          ${{ runner.temp }}/tenun-audit.jsonl
+          ${{ runner.temp }}/tenun-evidence.md
+        if-no-files-found: ignore
