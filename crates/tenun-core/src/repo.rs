@@ -82,7 +82,12 @@ pub struct Repo {
     /// for any other repository are rejected (finding H3); legacy format-1
     /// changes carry no repository and are judged by the caller.
     pub repo_id: Option<crate::change::RepoId>,
+    /// [`layout_shared`] of the current state; cleared whenever a change applies.
+    layout_memo: std::sync::OnceLock<Arc<Layout>>,
 }
+
+/// Live definitions by module, ordered by (order key, lineage).
+pub type Layout = BTreeMap<Arc<str>, Vec<(Arc<str>, Lineage)>>;
 
 impl Repo {
     pub fn new() -> Repo {
@@ -296,6 +301,8 @@ impl Repo {
             .max()
             .unwrap_or(0);
         let touched = crate::caps::compute_touched(self, c);
+        // After the last read of the old state, before the first write.
+        self.layout_memo = Default::default();
         self.caps.levels.insert(id, level);
         self.caps.touched.insert(id, touched.into());
         for d in &c.body.deps {
@@ -537,8 +544,20 @@ fn resolve_value(v: &Value, change: ChangeId, me: Lineage) -> Value {
 }
 
 /// Group live definitions by module, ordered by (order key, lineage).
-pub fn layout(repo: &Repo) -> BTreeMap<Arc<str>, Vec<(Arc<str>, Lineage)>> {
-    let mut out: BTreeMap<Arc<str>, Vec<(Arc<str>, Lineage)>> = BTreeMap::new();
+pub fn layout(repo: &Repo) -> Layout {
+    (*layout_shared(repo)).clone()
+}
+
+/// [`layout`] without the copy. Computed once per state of the repository:
+/// callers that ask per file would otherwise make every command quadratic.
+pub fn layout_shared(repo: &Repo) -> Arc<Layout> {
+    repo.layout_memo
+        .get_or_init(|| Arc::new(compute_layout(repo)))
+        .clone()
+}
+
+fn compute_layout(repo: &Repo) -> Layout {
+    let mut out: Layout = BTreeMap::new();
     for l in repo.live() {
         let (module, order) = match repo.slot(&l, Field::Loc) {
             Some(Slot::Resolved(Write {

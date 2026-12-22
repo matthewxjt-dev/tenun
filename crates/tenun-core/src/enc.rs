@@ -199,6 +199,33 @@ pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
         } as u32)
     }
     let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    // Every group but the last has no padding: decode those through a table.
+    const BAD: u8 = 0xff;
+    const TABLE: [u8; 256] = {
+        let mut t = [BAD; 256];
+        let abc = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut i = 0;
+        while i < 64 {
+            t[abc[i] as usize] = i as u8;
+            i += 1;
+        }
+        t
+    };
+    let (full, s) = s.split_at(s.len().saturating_sub(4));
+    for q in full.as_chunks::<4>().0 {
+        let v = [
+            TABLE[q[0] as usize],
+            TABLE[q[1] as usize],
+            TABLE[q[2] as usize],
+            TABLE[q[3] as usize],
+        ];
+        // Valid values are below 64, so a set top bit means BAD.
+        if (v[0] | v[1] | v[2] | v[3]) & 0x80 != 0 {
+            return None;
+        }
+        let n = (v[0] as u32) << 18 | (v[1] as u32) << 12 | (v[2] as u32) << 6 | v[3] as u32;
+        out.extend_from_slice(&[(n >> 16) as u8, (n >> 8) as u8, n as u8]);
+    }
     for (i, q) in s.chunks(4).enumerate() {
         let last = i + 1 == s.len() / 4;
         let pad = q.iter().rev().take_while(|c| **c == b'=').count();
@@ -234,6 +261,20 @@ mod b64_tests {
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
         assert_eq!(base64_encode(b"fo"), "Zm8=");
         assert!(base64_decode("Zm9=").is_none(), "non-zero padding bits");
+        for bad in [
+            "Zm8=Zm9v",
+            "Zm9vZm8=Zm9v",
+            "Zm9v====",
+            "Zm9*Zm9v",
+            "Zm9vZm9\u{e9}",
+            "Zm9vZm9",
+        ] {
+            assert!(base64_decode(bad).is_none(), "{bad}");
+        }
+        assert_eq!(
+            base64_decode("Zm9vYmFyZm8=").as_deref(),
+            Some(&b"foobarfo"[..])
+        );
         assert!(
             base64_decode("Zm8").is_none()
                 && base64_decode("Zm 8=").is_none()
