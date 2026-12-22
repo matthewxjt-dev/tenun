@@ -147,7 +147,7 @@ pub type Clean = BTreeMap<String, String>;
 
 /// A file's stat is only remembered once its last change is this old, so a
 /// later write can never land on the same timestamp (Git's "racy" rule).
-const CLEAN_GRACE_MS: u128 = 2000;
+const CLEAN_GRACE_MS: u128 = 3000;
 
 #[cfg(unix)]
 fn stat_of(md: &fs::Metadata) -> Option<(String, u128)> {
@@ -932,9 +932,11 @@ impl Store {
         Ok((p, clean))
     }
 
-    /// Names the base state (and the size limit) that `.tenun/clean` is about.
+    /// Names the base state (and the size limit and version) that `.tenun/clean` is about.
     pub fn clean_key(&self) -> String {
-        let mut b = format!("v1 {}", self.max_file_size()).into_bytes();
+        // The version too: a newer Tenun may read a file differently.
+        let v = env!("CARGO_PKG_VERSION");
+        let mut b = format!("v1 {v} {}", self.max_file_size()).into_bytes();
         for id in &self.base {
             b.extend_from_slice(id.to_hex().as_bytes());
         }
