@@ -293,6 +293,8 @@ pub enum GuardCmd {
     },
     /// Claude Code PreToolUse hook (reads the tool call on stdin; exit 2 blocks it).
     ClaudeCode,
+    /// Claude Code PreToolUse hook for Bash: sends heavy commands back to run through `tenun queue`.
+    ClaudeHeavy,
     /// Check paths against this worktree's grant (for other tools' hooks). Exit 1 if refused.
     Path { paths: Vec<String> },
 }
@@ -1131,6 +1133,12 @@ pub fn guard_cmd(here: &Path, cmd: GuardCmd) {
         // not decide (the hook script lets the commit or push go ahead and
         // logs an incident: Tenun must never block work by failing; the
         // required `tenun verify` check stays the gate).
+        GuardCmd::ClaudeHeavy => {
+            if let Some(e) = crate::queue::claude_code(&guard::read_stdin()) {
+                eprintln!("tenun: {e}");
+                std::process::exit(2);
+            }
+        }
         GuardCmd::PreCommit => {
             let Some(git) = find_git(here) else {
                 guard_error("not inside a Git repository")

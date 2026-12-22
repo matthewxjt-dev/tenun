@@ -27,6 +27,7 @@ When agents share a Git branch, one push gets in and the rest have to start over
 - **Leaked keys get caught.** Tenun spots common API keys and private keys before they're committed.
 - **You know who did it.** Each agent signs its work with its own key.
 - **You can stop one agent.** Revoke it, or let its access expire. The others keep working.
+- **Your computer keeps up.** Heavy builds take turns, and working copies share disk space on a Mac. [Add it to Claude Code, Codex or Cursor](docs/AGENT_TOOLS.md).
 
 ## Two parts, use either
 

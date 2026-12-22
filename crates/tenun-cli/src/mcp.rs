@@ -386,6 +386,11 @@ impl Server {
         let r = match method {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
+            // Every tool needs a Tenun repository. In any other folder, offer
+            // none, so an installed plugin costs the agent nothing there.
+            "tools/list" if crate::store::find_root(&self.dir).is_none() => {
+                Ok(json!({ "tools": [] }))
+            }
             "tools/list" => Ok(json!({ "tools": tools() })),
             "tools/call" => self.call(&params),
             _ => Err(RpcError(
