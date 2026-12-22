@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Throwaway keys generated for the old-hub test data"
+paths = ['''^crates/tenun-hub/tests/fixtures/''']

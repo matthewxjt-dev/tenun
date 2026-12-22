@@ -1,0 +1,39 @@
+[package]
+name = "tenun-hub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+description = "Tenun hub: self-hosted HTTP API, live events and sync for Tenun repositories"
+readme = "../../README.md"
+keywords = ["vcs","server","ai-agents","mcp"]
+categories = ["development-tools","web-programming::http-server"]
+publish = false
+
+[dependencies]
+tenun-core.workspace = true
+tenun-lang.workspace = true
+clap = { workspace = true, features = ["env"] }
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["fs", "cors"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+futures-util = "0.3"
+tokio-stream = { version = "0.1", features = ["sync"] }
+tower = { version = "0.5", features = ["util"] }
+diffy.workspace = true
+blake3.workspace = true
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+ureq = "3"
+
+[[bin]]
+name = "tenun-hub"
+path = "src/main.rs"

@@ -1,0 +1,37 @@
+[
+  {
+    "key": "3d378792ec03f0d781126e94d83fae1ca9c0ca48e819022f251761faf2ade343",
+    "label": "you (web)",
+    "kind": "human",
+    "owner": null,
+    "scope": null,
+    "expires": null,
+    "revoked": false,
+    "revoked_at": null,
+    "grandfathered": []
+  },
+  {
+    "key": "95b2fe925333818ee8c7c79f19e15519b02282f6faeba60242d0780d3ac33cb3",
+    "label": "agent a2",
+    "kind": "agent",
+    "owner": "dana",
+    "scope": "app/**",
+    "expires": null,
+    "revoked": true,
+    "revoked_at": 1793455695924,
+    "grandfathered": [
+      "1ec9d52b5e093061235f6c6095ba0a8902f268eea9df4ebe78af844a1bcc5606b5"
+    ]
+  },
+  {
+    "key": "bfb7711ac9e14a4c6188f4a734ae204a1d5da2dac05ff080d160d066abfcf186",
+    "label": "key bfb7711a",
+    "kind": "agent",
+    "owner": null,
+    "scope": null,
+    "expires": null,
+    "revoked": false,
+    "revoked_at": null,
+    "grandfathered": []
+  }
+]

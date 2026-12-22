@@ -32,6 +32,9 @@ zeroize = "1.9.1"
 
 [dev-dependencies]
 tempfile = "3"
+tenun-hub = { path = "../tenun-hub" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros"] }
+axum = "0.8"
 
 [[bin]]
 name = "tenun"

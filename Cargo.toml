@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/tenun-core", "crates/tenun-lang", "crates/tenun-sim", "crates/tenun-cli"]
+members = ["crates/tenun-core", "crates/tenun-lang", "crates/tenun-sim", "crates/tenun-cli", "crates/tenun-hub"]
 
 [workspace.package]
 version = "0.1.0"

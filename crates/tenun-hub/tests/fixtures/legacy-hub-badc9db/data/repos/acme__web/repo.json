@@ -1,0 +1,7 @@
+{
+  "description": "legacy fixture",
+  "enforce": false,
+  "id": "657ea6cfd3d4f538271ae54b8e568e46e8cef2c66ab19cf419234a4783ce2c70",
+  "name": "acme/web",
+  "roots": []
+}
