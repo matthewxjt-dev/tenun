@@ -1,3 +1,5 @@
+<img src="docs/img/logo.svg" alt="Tenun logo: many branches merging into one" width="110">
+
 # Tenun
 
 **Let many AI agents work in one repo without overloading Git, and keep each one to the code you gave it.**
