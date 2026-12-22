@@ -8,7 +8,11 @@
 //!   which Git stores in a commit's `gpgsig` header. [`verify_sshsig`] checks
 //!   one strictly, in Rust, so `tenun verify` does not depend on ssh-keygen.
 //!
-//! Only Ed25519 is supported: it is the key type Tenun grants are made for.
+//! Two key types are supported: Ed25519, and OpenSSH's combined
+//! `ssh-mldsa44-ed25519@openssh.com` (OpenSSH 10.5 makes them), whose
+//! signatures hold an ML-DSA-44 and an Ed25519 signature that must both
+//! verify. Forging one takes breaking both, so it holds against a quantum
+//! computer, and a flaw in the newer algorithm leaves today's protection.
 
 use base64::Engine as _;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -19,6 +23,12 @@ use crate::{bail, Result};
 pub type Key = [u8; 32];
 
 const KEY_TYPE: &str = "ssh-ed25519";
+/// ML-DSA-44 plus Ed25519 (draft-miller-sshm-mldsa44-ed25519-composite-sigs).
+const COMBINED_TYPE: &str = "ssh-mldsa44-ed25519@openssh.com";
+const MLDSA_PK: usize = 1312;
+const MLDSA_SIG: usize = 2420;
+const COMBINED_PREFIX: &[u8] = b"CompositeAlgorithmSignatures2025";
+const COMBINED_LABEL: &[u8] = b"COMPSIG-MLDSA44-Ed25519-SHA512";
 const PRIV_BEGIN: &str = "-----BEGIN OPENSSH PRIVATE KEY-----";
 const PRIV_END: &str = "-----END OPENSSH PRIVATE KEY-----";
 const SIG_BEGIN: &str = "-----BEGIN SSH SIGNATURE-----";
@@ -76,17 +86,84 @@ pub fn public_blob(pk: &Key) -> Vec<u8> {
     b
 }
 
-fn parse_public_blob(blob: &[u8]) -> Result<Key> {
+/// A public key as it appears on the wire.
+enum Public<'a> {
+    Ed25519(Key),
+    Combined {
+        mldsa: &'a [u8; MLDSA_PK],
+        ed25519: Key,
+        id: Key,
+    },
+}
+
+impl Public<'_> {
+    /// The 32 bytes grants name the key by.
+    fn id(&self) -> Key {
+        match self {
+            Public::Ed25519(k) => *k,
+            Public::Combined { id, .. } => *id,
+        }
+    }
+
+    /// The key itself, where only Ed25519 will do.
+    fn ed25519(&self) -> Result<Key> {
+        match self {
+            Public::Ed25519(k) => Ok(*k),
+            Public::Combined { .. } => {
+                bail!("not an ssh-ed25519 key (Tenun signs its own records with Ed25519)")
+            }
+        }
+    }
+}
+
+fn parse_public_blob(blob: &[u8]) -> Result<Public<'_>> {
     let mut r = Rd { b: blob };
-    if r.string()? != KEY_TYPE.as_bytes() {
-        bail!("not an ssh-ed25519 key (Tenun agent keys are Ed25519)");
+    let ty = r.string()?;
+    if ty != KEY_TYPE.as_bytes() && ty != COMBINED_TYPE.as_bytes() {
+        bail!("unsupported SSH key type (Tenun takes {KEY_TYPE} and {COMBINED_TYPE})");
     }
     let pk = r.string()?;
     if !r.b.is_empty() {
         bail!("trailing bytes after the public key");
     }
-    pk.try_into()
-        .map_err(|_| crate::Error("bad ssh-ed25519 key length".into()))
+    if ty == KEY_TYPE.as_bytes() {
+        return pk
+            .try_into()
+            .map(Public::Ed25519)
+            .map_err(|_| crate::Error("bad ssh-ed25519 key length".into()));
+    }
+    if pk.len() != MLDSA_PK + 32 {
+        bail!("bad {COMBINED_TYPE} key length");
+    }
+    let (m, e) = pk.split_at(MLDSA_PK);
+    Ok(Public::Combined {
+        mldsa: m.try_into().unwrap(),
+        ed25519: e.try_into().unwrap(),
+        id: combined_id(pk),
+    })
+}
+
+/// The 32-byte id of a combined key: a hash of the whole key that is **not** a
+/// valid Ed25519 public key. Otherwise about half of all ids would also be
+/// some Ed25519 key, and whoever could compute its private key (what a quantum
+/// computer does) could sign as this agent with a plain Ed25519 signature.
+fn combined_id(pk: &[u8]) -> Key {
+    for n in 0u32.. {
+        let mut h = sha2::Sha256::new();
+        h.update(b"tenun/combined-key-id/v1\0");
+        h.update(n.to_be_bytes());
+        h.update(pk);
+        let id: Key = h.finalize().into();
+        if is_combined(&id) {
+            return id;
+        }
+    }
+    unreachable!("half of all hashes qualify")
+}
+
+/// Is `id` a combined key's id rather than an Ed25519 key?
+pub fn is_combined(id: &Key) -> bool {
+    VerifyingKey::from_bytes(id).is_err()
 }
 
 // ---------------------------------------------------------------- public keys
@@ -102,21 +179,31 @@ pub fn public_line(pk: &Key, comment: &str) -> String {
     }
 }
 
-/// A public key given as `ssh-ed25519 AAAA… [comment]` or as 64 hex characters.
+/// A public key given as `ssh-ed25519 AAAA… [comment]`, a combined key in the
+/// same form (its id is returned), or 64 hex characters.
 pub fn parse_public(s: &str) -> Result<Key> {
     let s = s.trim();
-    if let Some(rest) = s.strip_prefix(KEY_TYPE) {
-        let b = rest.split_whitespace().next().unwrap_or("");
+    let ty = s.split_whitespace().next().unwrap_or("");
+    if ty == KEY_TYPE || ty == COMBINED_TYPE {
+        let b = s.split_whitespace().nth(1).unwrap_or("");
         let blob = b64()
             .decode(b)
-            .map_err(|_| crate::Error("bad base64 in ssh-ed25519 key".into()))?;
-        return parse_public_blob(&blob);
+            .map_err(|_| crate::Error(format!("bad base64 in {ty} key")))?;
+        let key = parse_public_blob(&blob)?;
+        if (ty == KEY_TYPE) != matches!(key, Public::Ed25519(_)) {
+            bail!("the key is not the {ty} key it says it is");
+        }
+        return Ok(key.id());
     }
     crate::perms::parse_key(s)
 }
 
-/// SHA256 fingerprint as `ssh-keygen -l` prints it (`SHA256:…`).
+/// SHA256 fingerprint as `ssh-keygen -l` prints it (`SHA256:…`). For a
+/// combined key, whose public key the id doesn't hold, the id itself.
 pub fn fingerprint(pk: &Key) -> String {
+    if is_combined(pk) {
+        return format!("TENUN-ID:{}", tenun_core::hash::hex(pk));
+    }
     let d = sha2::Sha256::digest(public_blob(pk));
     format!(
         "SHA256:{}",
@@ -261,7 +348,7 @@ pub fn private_file_public(text: &str) -> Result<Key> {
     if r.u32()? != 1 {
         bail!("key files with several keys are not supported");
     }
-    parse_public_blob(r.string()?)
+    parse_public_blob(r.string()?)?.ed25519()
 }
 
 /// The Ed25519 seed in an unencrypted OpenSSH private key file.
@@ -280,7 +367,7 @@ pub fn parse_private_file_with(text: &str, passphrase: Option<&str>) -> Result<[
     if r.u32()? != 1 {
         bail!("key files with several keys are not supported");
     }
-    let pk = parse_public_blob(r.string()?)?;
+    let pk = parse_public_blob(r.string()?)?.ed25519()?;
     let mut secret = zeroize::Zeroizing::new(r.string()?.to_vec());
     match (cipher.as_slice(), passphrase) {
         (b"none", _) => {}
@@ -375,7 +462,7 @@ pub fn is_sshsig(armored: &str) -> bool {
 }
 
 /// Check an armored SSHSIG over `msg` in `namespace`. Returns the signer's
-/// Ed25519 key. Strict: weak keys, non-canonical signatures, other key types,
+/// key id. Strict: weak keys, non-canonical signatures, other key types,
 /// other namespaces and trailing data are all refused.
 pub fn verify_sshsig(armored: &str, namespace: &str, msg: &[u8]) -> Result<Key> {
     let t = armored.trim();
@@ -396,7 +483,7 @@ pub fn verify_sshsig(armored: &str, namespace: &str, msg: &[u8]) -> Result<Key> 
     if r.u32()? != 1 {
         bail!("unsupported SSHSIG version");
     }
-    let pk = parse_public_blob(r.string()?)?;
+    let public = parse_public_blob(r.string()?)?;
     let ns = r.string()?;
     if ns != namespace.as_bytes() {
         bail!(
@@ -412,25 +499,83 @@ pub fn verify_sshsig(armored: &str, namespace: &str, msg: &[u8]) -> Result<Key> 
     if !r.b.is_empty() {
         bail!("trailing bytes after the SSH signature");
     }
-    if s.string()? != KEY_TYPE.as_bytes() {
-        bail!("SSH signature is not ssh-ed25519");
+    let want = match &public {
+        Public::Ed25519(_) => KEY_TYPE,
+        Public::Combined { .. } => COMBINED_TYPE,
+    };
+    if s.string()? != want.as_bytes() {
+        bail!("SSH signature is not {want}, the type of its key");
     }
-    let sig: [u8; 64] = s
-        .string()?
-        .try_into()
-        .map_err(|_| crate::Error("bad ssh-ed25519 signature length".into()))?;
+    let sig = s.string()?;
     if !s.b.is_empty() {
         bail!("trailing bytes in the SSH signature blob");
     }
-    let vk = VerifyingKey::from_bytes(&pk)
+    let data = signed_data(namespace, &alg, msg)?;
+    match &public {
+        Public::Ed25519(pk) => check_ed25519(pk, &data, sig)?,
+        Public::Combined { mldsa, ed25519, .. } => {
+            if sig.len() != MLDSA_SIG + 64 {
+                bail!("bad {COMBINED_TYPE} signature length");
+            }
+            let (m, e) = sig.split_at(MLDSA_SIG);
+            let mut rep = COMBINED_PREFIX.to_vec();
+            rep.extend_from_slice(COMBINED_LABEL);
+            rep.push(0); // empty context
+            rep.extend_from_slice(&sha2::Sha512::digest(&data));
+            // Both halves, always.
+            check_ed25519(ed25519, &rep, e)?;
+            check_mldsa44(mldsa, &rep, m)?;
+        }
+    }
+    Ok(public.id())
+}
+
+const MISMATCH: &str = "signature does not match the commit";
+
+fn check_ed25519(pk: &Key, data: &[u8], sig: &[u8]) -> Result<()> {
+    let sig: [u8; 64] = sig
+        .try_into()
+        .map_err(|_| crate::Error("bad ssh-ed25519 signature length".into()))?;
+    let vk = VerifyingKey::from_bytes(pk)
         .map_err(|_| crate::Error("invalid Ed25519 public key".into()))?;
     if vk.is_weak() {
         bail!("weak Ed25519 public key");
     }
-    let data = signed_data(namespace, &alg, msg)?;
-    vk.verify_strict(&data, &Signature::from_bytes(&sig))
-        .map_err(|_| crate::Error("signature does not match the commit".into()))?;
-    Ok(pk)
+    vk.verify_strict(data, &Signature::from_bytes(&sig))
+        .map_err(|_| crate::Error(MISMATCH.into()))
+}
+
+fn check_mldsa44(pk: &[u8; MLDSA_PK], data: &[u8], sig: &[u8]) -> Result<()> {
+    let pk = ml_dsa::EncodedVerifyingKey::<ml_dsa::MlDsa44>::try_from(&pk[..])
+        .map_err(|_| crate::Error("bad ML-DSA key length".into()))?;
+    let sig = ml_dsa::Signature::<ml_dsa::MlDsa44>::try_from(sig)
+        .map_err(|_| crate::Error("malformed ML-DSA signature".into()))?;
+    if !ml_dsa::VerifyingKey::decode(&pk).verify_with_context(data, COMBINED_LABEL, &sig) {
+        bail!("{MISMATCH}");
+    }
+    Ok(())
+}
+
+/// Make a combined key pair at `path` (and `path.pub`) with `ssh-keygen`,
+/// which writes the private key 0600. Returns its id.
+pub fn generate_combined(path: &std::path::Path, comment: &str) -> Result<Key> {
+    let o = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "mldsa44-ed25519", "-N", "", "-C"])
+        .arg(comment.replace(['\n', '\r'], " "))
+        .arg("-f")
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| crate::Error(format!("cannot run ssh-keygen: {e}")))?;
+    if !o.status.success() {
+        bail!(
+            "this ssh-keygen can't make quantum-resistant keys (OpenSSH 10.5 can; see `ssh -V`): {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
+    }
+    parse_public(&std::fs::read_to_string(crate::trust::agent::pub_path(
+        path,
+    ))?)
 }
 
 #[cfg(test)]
@@ -439,6 +584,62 @@ mod tests {
 
     fn seed(n: u8) -> [u8; 32] {
         [n; 32]
+    }
+
+    const PUB: &str = include_str!("../../tests/fixtures/openssh-combined/key.pub");
+    const SIG: &str = include_str!("../../tests/fixtures/openssh-combined/message.sig");
+    const MSG: &[u8] = include_bytes!("../../tests/fixtures/openssh-combined/message");
+
+    fn armor(b: &[u8]) -> String {
+        format!("{SIG_BEGIN}\n{}\n{SIG_END}", b64().encode(b))
+    }
+
+    fn raw(sig: &str) -> Vec<u8> {
+        let s: String = sig.lines().filter(|l| !l.starts_with("-----")).collect();
+        b64().decode(s).unwrap()
+    }
+
+    #[test]
+    fn a_combined_signature_made_by_openssh_verifies() {
+        let id = verify_sshsig(SIG, "git", MSG).unwrap();
+        assert_eq!(id, parse_public(PUB).unwrap());
+        assert!(is_combined(&id));
+        assert!(verify_sshsig(SIG, "git", b"other").is_err());
+        assert!(verify_sshsig(SIG, "file", MSG).is_err());
+    }
+
+    #[test]
+    fn both_halves_of_a_combined_signature_must_hold() {
+        let good = raw(SIG);
+        let n = good.len();
+        // The Ed25519 half is the last 64 bytes; the ML-DSA half is before it.
+        for at in [n - 1, n - 64, n - 65, n - 64 - MLDSA_SIG, n - 64 - 1200] {
+            let mut b = good.clone();
+            b[at] ^= 1;
+            assert!(verify_sshsig(&armor(&b), "git", MSG).is_err(), "byte {at}");
+        }
+        assert!(verify_sshsig(&armor(&good), "git", MSG).is_ok());
+        // A change in either half of the public key.
+        for at in [60, 60 + MLDSA_PK] {
+            let mut b = good.clone();
+            b[at] ^= 1;
+            assert!(
+                verify_sshsig(&armor(&b), "git", MSG).is_err(),
+                "key byte {at}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_combined_keys_id_is_never_an_ed25519_key() {
+        for n in 0..64u8 {
+            let id = combined_id(&[n; MLDSA_PK + 32]);
+            assert!(VerifyingKey::from_bytes(&id).is_err());
+            // And an ordinary key is never taken for a combined one.
+            assert!(!is_combined(
+                &SigningKey::from_bytes(&seed(n)).verifying_key().to_bytes()
+            ));
+        }
     }
 
     #[test]

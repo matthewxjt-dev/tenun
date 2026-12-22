@@ -139,3 +139,34 @@ fn concurrent_rename_and_new_caller_merge() {
         "{cart}"
     );
 }
+
+/// The module layout is computed once per state and reused (asking per file
+/// made every command quadratic in the number of files). It must still follow
+/// every change, and a copy of the repository must keep its own.
+#[test]
+fn the_remembered_layout_follows_every_change() {
+    use tenun_core::repo::{layout, layout_shared};
+    let k = Keypair::from_seed([7; 32]);
+    let mut repo = Repo::new();
+    let names = |r: &Repo| -> Vec<String> { layout(r).keys().map(|m| m.to_string()).collect() };
+    commit(&mut repo, &k, &[("a.py", "def a():\n    return 1\n")]);
+    assert_eq!(names(&repo), ["a.py"]);
+    let before = layout_shared(&repo);
+    assert!(Arc::ptr_eq(&before, &layout_shared(&repo)), "reused");
+    let old = repo.clone();
+    commit(
+        &mut repo,
+        &k,
+        &[
+            ("a.py", "def a():\n    return 1\n"),
+            ("b.py", "def b():\n    return 2\n"),
+        ],
+    );
+    assert_eq!(names(&repo), ["a.py", "b.py"]);
+    assert_eq!(names(&old), ["a.py"]);
+    assert_eq!(before.len(), 1, "a layout handed out earlier never changes");
+    commit(&mut repo, &k, &[("b.py", "def b():\n    return 2\n")]);
+    assert_eq!(names(&repo), ["b.py"]);
+    assert_eq!(tenun_lang::module_defs(&repo, "b.py").len(), 1);
+    assert!(tenun_lang::module_defs(&repo, "a.py").is_empty());
+}

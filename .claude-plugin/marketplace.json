@@ -1,0 +1,12 @@
+{
+  "name": "tenun",
+  "owner": { "name": "Matthew Jacome" },
+  "description": "Tenun: many AI agents on one codebase and one computer.",
+  "plugins": [
+    {
+      "name": "tenun",
+      "source": "./plugin",
+      "description": "Agents take turns with heavy builds, share disk space between working copies, and commit through Tenun without conflicts."
+    }
+  ]
+}

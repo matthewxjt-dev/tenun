@@ -651,7 +651,7 @@ pub fn order_key(i: usize) -> Arc<str> {
 
 /// Current definitions of `module` with their names, in file order.
 pub fn module_defs(repo: &Repo, module: &str) -> Vec<(Lineage, Arc<str>, Arc<str>)> {
-    let lay = layout(repo);
+    let lay = tenun_core::repo::layout_shared(repo);
     lay.get(module)
         .map(|v| {
             v.iter()
@@ -768,11 +768,11 @@ fn cross_refs(repo: &Repo, module: &str, stmts: &[Stmt], ctx: &Cross) -> HashMap
         return HashMap::new();
     }
     let mut by_name: HashMap<&str, Vec<(Arc<str>, Lineage)>> = HashMap::new();
-    for (m2, defs) in layout(repo) {
-        if &*m2 == module || docs::code_lang(&m2).is_none() {
+    for (m2, defs) in tenun_core::repo::layout_shared(repo).iter() {
+        if &**m2 == module || docs::code_lang(m2).is_none() {
             continue;
         }
-        for (_, l) in &defs {
+        for (_, l) in defs {
             if current_body(repo, l).is_none_or(|b| b.kind.is_exact()) {
                 continue; // layout or non-code
             }

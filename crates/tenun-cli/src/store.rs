@@ -951,53 +951,58 @@ impl Store {
 }
 
 pub fn read_log(root: &Path) -> Result<Vec<Arc<Change>>> {
+    use std::io::Read;
     let mut changes = Vec::new();
-    if let Ok(log) = fs::read(meta(root).join("changes")) {
-        let mut i = 0;
-        while i < log.len() {
-            if i + 4 > log.len() {
-                eprintln!(
-                    "tenun: .tenun/changes ends with a torn record ({} bytes); truncating it",
-                    log.len() - i
-                );
-                let f = fs::OpenOptions::new()
-                    .write(true)
-                    .open(meta(root).join("changes"))?;
-                f.set_len(i as u64)?;
-                f.sync_all().ok();
-                break;
-            }
-            let n = u32::from_le_bytes(log[i..i + 4].try_into().unwrap()) as usize;
-            let Some(raw) = log.get(i + 4..i + 4 + n) else {
-                // A torn trailing record (crash mid-append): drop it, like the hub does.
-                eprintln!(
-                    "tenun: .tenun/changes ends with a torn record ({} bytes); truncating it",
-                    log.len() - i
-                );
-                let f = fs::OpenOptions::new()
-                    .write(true)
-                    .open(meta(root).join("changes"))?;
-                f.set_len(i as u64)?;
-                f.sync_all().ok();
-                break;
-            };
-            // Stored or served history: decoded under the rules it was
-            // accepted with (the name rule is enforced when a change is
-            // signed and when a hub takes a push), so nothing is dropped.
-            match Change::decode_before_name_rule(raw.to_vec()) {
-                Ok(c) => changes.push(Arc::new(c)),
-                // Stored before this version refused it (e.g. a path that escapes the tree):
-                // leave it out, keep the rest of the replica usable.
-                Err(e) if tenun_core::change::is_policy_error(&e) => {
-                    eprintln!(
-                        "tenun: warning: ignoring a stored change that is no longer valid ({})",
-                        e.0
-                    );
-                }
-                Err(e) => bail!("corrupt change: {e:?}"),
-            }
-            i += 4 + n;
+    let path = meta(root).join("changes");
+    let Ok(file) = fs::File::open(&path) else {
+        return Ok(changes);
+    };
+    let total = file.metadata()?.len();
+    // One record at a time, read straight into the buffer the change keeps:
+    // the log is never in memory twice.
+    let mut file = std::io::BufReader::with_capacity(1 << 20, file);
+    let mut at = 0u64;
+    // A torn trailing record (crash mid-append): drop it, like the hub does.
+    let torn = |at: u64| -> Result<()> {
+        eprintln!(
+            "tenun: .tenun/changes ends with a torn record ({} bytes); truncating it",
+            total - at
+        );
+        let f = fs::OpenOptions::new().write(true).open(&path)?;
+        f.set_len(at)?;
+        f.sync_all().ok();
+        Ok(())
+    };
+    while at < total {
+        let mut len = [0u8; 4];
+        if total - at < 4 {
+            torn(at)?;
+            break;
         }
+        file.read_exact(&mut len)?;
+        let n = u32::from_le_bytes(len) as u64;
+        if total - at - 4 < n {
+            torn(at)?;
+            break;
+        }
+        let mut raw = vec![0u8; n as usize];
+        file.read_exact(&mut raw)?;
+        // Stored or served history: decoded under the rules it was
+        // accepted with (the name rule is enforced when a change is
+        // signed and when a hub takes a push), so nothing is dropped.
+        match Change::decode_before_name_rule(raw) {
+            Ok(c) => changes.push(Arc::new(c)),
+            // Stored before this version refused it (e.g. a path that escapes the tree):
+            // leave it out, keep the rest of the replica usable.
+            Err(e) if tenun_core::change::is_policy_error(&e) => {
+                eprintln!(
+                    "tenun: warning: ignoring a stored change that is no longer valid ({})",
+                    e.0
+                );
+            }
+            Err(e) => bail!("corrupt change: {e:?}"),
+        }
+        at += 4 + n;
     }
     Ok(changes)
 }

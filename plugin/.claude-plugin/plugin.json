@@ -1,0 +1,11 @@
+{
+  "name": "tenun",
+  "displayName": "Tenun",
+  "version": "0.1.0",
+  "description": "Agents take turns with heavy builds, share disk space between working copies, and commit through Tenun without conflicts.",
+  "author": { "name": "Matthew Jacome" },
+  "homepage": "https://github.com/matthewxjt-dev/tenun",
+  "repository": "https://github.com/matthewxjt-dev/tenun",
+  "license": "Apache-2.0",
+  "keywords": ["multi-agent", "git", "worktree", "queue", "disk-space"]
+}

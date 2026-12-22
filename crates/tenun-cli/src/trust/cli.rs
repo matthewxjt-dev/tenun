@@ -135,6 +135,10 @@ pub struct AgentNewArgs {
     pub expires_in: Option<String>,
     #[arg(long)]
     pub delegate: bool,
+    /// Experimental: sign with an ML-DSA-44 + Ed25519 key, so a quantum computer can't forge the
+    /// agent's commits. Needs OpenSSH 10.5. Grants are still signed with Ed25519.
+    #[arg(long, conflicts_with = "delegate")]
+    pub quantum_resistant: bool,
     /// Create a new Git worktree here for the agent (recommended), instead of configuring this one.
     #[arg(long)]
     pub worktree: Option<PathBuf>,
@@ -289,6 +293,8 @@ pub enum GuardCmd {
     },
     /// Claude Code PreToolUse hook (reads the tool call on stdin; exit 2 blocks it).
     ClaudeCode,
+    /// Claude Code PreToolUse hook for Bash: sends heavy commands back to run through `tenun queue`.
+    ClaudeHeavy,
     /// Check paths against this worktree's grant (for other tools' hooks). Exit 1 if refused.
     Path { paths: Vec<String> },
 }
@@ -899,8 +905,13 @@ fn agent_new(here: &Path, a: AgentNewArgs) {
         None => git.clone(),
     };
     let dir = agent::new_key_dir(&a.label).or_die();
-    let (kp, key_file) = store::write_keypair(&dir, &a.label).or_die();
-    let c = match t.grant(&me, kp.public(), &a.label, &a.scope, acts, not_after, now) {
+    let (key, key_file) = if a.quantum_resistant {
+        store::write_combined_keypair(&dir, &a.label)
+    } else {
+        store::write_keypair(&dir, &a.label).map(|(kp, f)| (kp.public(), f))
+    }
+    .or_die();
+    let c = match t.grant(&me, key, &a.label, &a.scope, acts, not_after, now) {
         Ok(c) => c,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&dir);
@@ -909,7 +920,7 @@ fn agent_new(here: &Path, a: AgentNewArgs) {
     };
     let _ = super::audit::record_grant(&git, &t, &c);
     let signers = agent::write_signers(&t).or_die();
-    agent::configure_signing(&wt, &key_file, &a.label, &kp.public(), &signers).or_die();
+    agent::configure_signing(&wt, &key_file, &a.label, &key, &signers).or_die();
     let g = t
         .repo
         .grants()
@@ -918,7 +929,15 @@ fn agent_new(here: &Path, a: AgentNewArgs) {
         .cloned()
         .unwrap();
     println!("agent {}: key {}", a.label, key_file.display());
-    println!("  {}", sshkey::public_line(&kp.public(), &a.label));
+    if a.quantum_resistant {
+        println!(
+            "  quantum-resistant (ML-DSA-44 + Ed25519), id {}",
+            tenun_core::hash::hex(&key)
+        );
+        println!("  note: grants and revokes are still signed with Ed25519 only");
+    } else {
+        println!("  {}", sshkey::public_line(&key, &a.label));
+    }
     println!("  grant {}", grant_line(&t, &g, now));
     println!(
         "  Git in {} now signs every commit with this key (gpg.format=ssh); check with: git log --show-signature",
@@ -1114,6 +1133,12 @@ pub fn guard_cmd(here: &Path, cmd: GuardCmd) {
         // not decide (the hook script lets the commit or push go ahead and
         // logs an incident: Tenun must never block work by failing; the
         // required `tenun verify` check stays the gate).
+        GuardCmd::ClaudeHeavy => {
+            if let Some(e) = crate::queue::claude_code(&guard::read_stdin()) {
+                eprintln!("tenun: {e}");
+                std::process::exit(2);
+            }
+        }
         GuardCmd::PreCommit => {
             let Some(git) = find_git(here) else {
                 guard_error("not inside a Git repository")

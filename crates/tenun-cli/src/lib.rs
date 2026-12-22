@@ -19,9 +19,11 @@ pub mod mcp;
 pub mod ops;
 pub mod order;
 pub mod perms;
+pub mod queue;
 pub mod remote;
 pub mod safefs;
 pub mod secrets;
+pub mod space;
 pub mod store;
 pub mod trust;
 

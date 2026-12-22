@@ -290,6 +290,27 @@ enum Cmd {
     },
     /// Run a Model Context Protocol server on stdio (for Claude Code, Codex, Cursor...).
     Mcp,
+    /// Run a heavy command (a build, a test suite) when it's its turn, so agents on one computer don't all
+    /// load it at once: `tenun queue -- cargo test`. TENUN_QUEUE_SLOTS sets how many may run together.
+    Queue {
+        /// Show what is running and how many wait.
+        #[arg(long)]
+        status: bool,
+        /// Give up, without running it, after this many seconds in line.
+        #[arg(long)]
+        max_wait: Option<u64>,
+        #[arg(last = true, required_unless_present = "status")]
+        command: Vec<String>,
+    },
+    /// Disk space used by this Git repository's working copies (worktrees).
+    Space {
+        /// Let identical files in different copies share disk space (macOS). No copy's contents change.
+        #[arg(long)]
+        share: bool,
+        /// Remove copies that are clean, merged, unlocked and unused for a day. Branches stay.
+        #[arg(long)]
+        remove_finished: bool,
+    },
     /// Agent trust on a plain Git repository: root key, guard hooks, trust records.
     Trust {
         #[command(subcommand)]
@@ -844,6 +865,43 @@ fn main() {
         Cmd::Roots { cmd } => roots_cmd(&here, cmd),
         Cmd::Trust { cmd } => tenun_cli::trust::cli::trust(&here, cmd),
         Cmd::Agent { cmd } => tenun_cli::trust::cli::agent_cmd(&here, cmd),
+        Cmd::Queue {
+            status,
+            max_wait,
+            command,
+        } => {
+            if status {
+                println!("{}", tenun_cli::queue::status().or_die());
+            } else {
+                let w = max_wait.map(std::time::Duration::from_secs);
+                std::process::exit(tenun_cli::queue::run(&command, w).or_die());
+            }
+        }
+        Cmd::Space {
+            share,
+            remove_finished,
+        } => {
+            use tenun_cli::space;
+            let Some(git) = tenun_cli::trust::gitx::find_git(&here) else {
+                die("not inside a Git repository");
+            };
+            if remove_finished {
+                for p in space::remove_finished(&git).or_die() {
+                    println!("removed {}", p.display());
+                }
+            }
+            if share {
+                let s = space::share(&git).or_die();
+                println!(
+                    "{} files now share disk space with another copy (up to {})",
+                    s.files,
+                    space::human(s.bytes)
+                );
+            }
+            if !share && !remove_finished {
+                print!("{}", space::report(&space::list(&git).or_die()));
+            }
+        }
         Cmd::Verify(a) => tenun_cli::trust::cli::verify_cmd(&here, a),
         Cmd::Guard { cmd } => tenun_cli::trust::cli::guard_cmd(&here, cmd),
         Cmd::MergeDriver {

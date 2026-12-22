@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "tenun": { "command": "tenun", "args": ["mcp"] }
+  }
+}

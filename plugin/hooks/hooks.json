@@ -1,0 +1,17 @@
+{
+  "description": "Sends heavy commands (builds, test suites) back to run through `tenun queue`, so agents on one computer take turns.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v tenun >/dev/null 2>&1 || exit 0; tenun guard claude-heavy",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
