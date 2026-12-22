@@ -7,14 +7,18 @@
 //! * `--remove-finished`: `git worktree remove` for copies with nothing left
 //!   in them to lose.
 
+#[cfg(target_os = "macos")]
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use crate::trust::gitx::Git;
 use crate::Result;
 
 /// Smaller files save next to nothing.
+#[cfg(target_os = "macos")]
 const MIN_FILE: u64 = 16 << 10;
 /// A copy touched more recently than this may still be in use.
 const IDLE: Duration = Duration::from_secs(24 * 3600);
