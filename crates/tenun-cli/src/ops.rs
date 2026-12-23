@@ -312,6 +312,7 @@ fn refuse_secrets<'a>(s: &Store, edited: impl Iterator<Item = &'a str>) -> Resul
 }
 
 pub fn commit(s: &mut Store, message: &str) -> Result<(Vec<Arc<Change>>, String)> {
+    let clean_key = s.clean_key();
     let p = s.pending()?;
     let mut o = String::new();
     for m in &p.conflicted {
@@ -384,6 +385,8 @@ pub fn commit(s: &mut Store, message: &str) -> Result<(Vec<Arc<Change>>, String)
     }
     if let Some(before) = before {
         follow_renames(s, &before, &edited, &mut o);
+    } else {
+        s.carry_clean(&clean_key);
     }
     for (c, line) in made.iter().zip(summary) {
         writeln!(o, "  {}  {line}", c.id.short()).ok();

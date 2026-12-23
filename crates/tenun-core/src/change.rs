@@ -783,6 +783,21 @@ impl Change {
 /// (small-order) keys that strict verification rejects, so whether such a
 /// change was accepted depended on what else was in its chunk (finding M2).
 /// Individual strict checks give every replica the same answer.
+/// [`Change::decode_before_name_rule`] for a whole stored log, in order, on
+/// every core once there is enough to be worth it. Each change is checked
+/// exactly as it would be alone.
+pub fn decode_stored(raws: Vec<Vec<u8>>) -> Vec<DResult<Change>> {
+    if raws.iter().map(Vec::len).sum::<usize>() < (1 << 20) {
+        return raws
+            .into_iter()
+            .map(Change::decode_before_name_rule)
+            .collect();
+    }
+    raws.into_par_iter()
+        .map(Change::decode_before_name_rule)
+        .collect()
+}
+
 pub fn verify_all(changes: &[Arc<Change>]) -> Vec<bool> {
     changes.par_iter().map(|c| c.verify()).collect()
 }

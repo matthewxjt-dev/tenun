@@ -27,16 +27,42 @@ When agents share a Git branch, one push gets in and the rest have to start over
 - **Leaked keys get caught.** Tenun spots common API keys and private keys before they're committed.
 - **You know who did it.** Each agent signs its work with its own key.
 - **You can stop one agent.** Revoke it, or let its access expire. The others keep working.
-- **Your computer keeps up.** Heavy builds take turns, and working copies share disk space on a Mac. [Add it to Claude Code, Codex or Cursor](docs/AGENT_TOOLS.md).
+- **Commits stay quick.** A one-file commit in a project with 3,000 code files took 0.03 seconds in our test.
+- **Your computer keeps up.** Heavy builds take turns, and working copies share disk space on a Mac.
 
-## Two parts, use either
+## Three parts, use any
 
-| | Hub | Permissions |
+| | Hub | Permissions | One computer |
+|---|---|---|---|
+| **Use it when** | Many agents push at once | You want limits on what each agent can change | Many agents share one laptop |
+| **Agents use** | `tenun commit` and `tenun push` | Plain Git | `tenun queue` and `tenun space` |
+| **You run** | One small server, on your own machine if you like | Nothing extra | Nothing extra |
+| **Start here** | [Hub guide](docs/HUB.md) | [Five-minute quickstart](docs/QUICKSTART.md) | [Claude Code, Codex and Cursor setup](docs/AGENT_TOOLS.md) |
+
+## Use it from Claude Code
+
+```sh
+cargo install --locked --git https://github.com/matthewxjt-dev/tenun tenun-cli
+claude plugin marketplace add matthewxjt-dev/tenun
+claude plugin install tenun@tenun
+```
+
+- **Builds take turns.** When an agent starts a build or test suite, the plugin sends it through `tenun queue`, so agents don't all load the computer at once.
+- **Copies cost less.** `tenun space --share` lets identical files in different working copies share disk space on a Mac. Five extra copies of a 265 MB project took 1.2 GB less.
+- **Cleanup is careful.** `tenun space --remove-finished` removes only copies that are clean, merged and unused for a day.
+
+Codex and Cursor use the same tools. [Setup for each](docs/AGENT_TOOLS.md).
+
+## Speed
+
+Time for a one-file commit with `tenun commit`, next to plain Git on the same files:
+
+| Project | Tenun | Plain Git |
 |---|---|---|
-| **Use it when** | Many agents push at once | You want limits on what each agent can change |
-| **Agents use** | `tenun commit` and `tenun push` | Plain Git |
-| **You run** | One small server, on your own machine if you like | Nothing extra |
-| **Start here** | [Hub guide](docs/HUB.md) | [Five-minute quickstart](docs/QUICKSTART.md) |
+| 3,000 code files | 0.03 s | 0.07 s |
+| 266 MB with images and video | 0.26 s | 0.08 s |
+
+<sub>One run each on an Apple M4 laptop, after the first commit. The first Tenun commit of the 266 MB project took about 4 seconds.</sub>
 
 ## Permissions on plain Git
 
@@ -91,7 +117,9 @@ Tenun is early. It has been tested on copies of real repositories, not yet throu
 - **Local hooks aren't a security boundary.** `git commit --no-verify` skips them. The control is `tenun verify` as a required check in CI.
 - **An agent running as your OS user can read other agents' keys.** For real separation, give each agent its own OS user or container, and its own clone.
 - **The GitHub Action hasn't been confirmed as a required check on github.com yet.** Test it on your repository before relying on it.
-- **The hub isn't ready for large media repositories, and belongs on a private network.** On a 266 MB project with images and video, a one-file commit took about 1.4 seconds and 1 GB of memory. [All hub limits](docs/HUB.md#limits).
+- **The hub isn't ready for large media repositories, and belongs on a private network.** On a 266 MB project with images and video, a one-file commit took about 0.3 seconds and 0.7 GB of memory. [All hub limits](docs/HUB.md#limits).
+- **Tenun is not quantum-safe.** Agent keys that resist quantum computers are experimental (`tenun agent new --quantum-resistant`). Root keys, grants and the hub still use Ed25519.
+- **Taking turns and sharing space are new.** The queue only knows about work started through it, and sharing space works on macOS only. [Their limits](docs/AGENT_TOOLS.md#limits).
 - **Tenun doesn't judge code.** It tells you who made a change and whether they were allowed to, not whether the change is correct.
 
 [How it works](docs/HOW_IT_WORKS.md) covers the permissions model and its limits in full.
